@@ -28,16 +28,23 @@ function set_admin_password($db, $newpass) {
 
 init_admin_password($db);
 
-// API for getting updated click counts
-if (isset($_GET['api']) && $_GET['api'] === 'clicks' && isset($_SESSION['admin'])) {
+// API for getting updated click counts and last accessed times
+if (isset($_GET['api']) && $_GET['api'] === 'stats' && isset($_SESSION['admin'])) {
     header('Content-Type: application/json');
-    $clicks_data = $db->query("
-        SELECT l.slug, COUNT(c.id) as clicks
+    $stats_query = $db->query("
+        SELECT l.slug, COUNT(c.id) as clicks, l.last_accessed
         FROM links l
         LEFT JOIN clicks c ON l.slug = c.slug
         GROUP BY l.slug
-    ")->fetchAll(PDO::FETCH_KEY_PAIR);
-    echo json_encode($clicks_data);
+    ");
+    $stats = [];
+    foreach ($stats_query->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $stats[$row['slug']] = [
+            'clicks' => (int)$row['clicks'],
+            'last_accessed' => $row['last_accessed']
+        ];
+    }
+    echo json_encode($stats);
     exit;
 }
 
@@ -146,7 +153,7 @@ if (isset($_POST['slug'], $_POST['target'])) {
 // Get all links with click counts and sorting
 $sort_by = $_GET['sort'] ?? 'slug';
 $sort_dir = $_GET['dir'] ?? 'ASC';
-$allowed_cols = ['slug', 'target', 'created_at', 'clicks'];
+$allowed_cols = ['slug', 'target', 'created_at', 'last_accessed', 'clicks'];
 if (!in_array($sort_by, $allowed_cols)) $sort_by = 'slug';
 if (!in_array($sort_dir, ['ASC', 'DESC'])) $sort_dir = 'ASC';
 
@@ -155,10 +162,11 @@ $query = "
         l.slug, 
         l.target, 
         l.created_at,
+        l.last_accessed,
         COUNT(c.id) as clicks
     FROM links l
     LEFT JOIN clicks c ON l.slug = c.slug
-    GROUP BY l.slug, l.target, l.created_at
+    GROUP BY l.slug, l.target, l.created_at, l.last_accessed
 ";
 
 if ($sort_by === 'clicks') {
@@ -195,12 +203,15 @@ if (isset($_GET['logout'])) {
         button:hover { background: #0056b3; }
         .btn-danger { background: #dc3545; }
         .btn-danger:hover { background: #c82333; }
-        table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 15px; table-layout: fixed; }
         th { background: #007bff; color: white; padding: 12px; text-align: left; font-weight: 600; cursor: pointer; user-select: none; }
         th a { color: white; text-decoration: none; display: block; }
         th:hover { background: #0056b3; }
-        td { padding: 10px; border-bottom: 1px solid #eee; }
+        td { padding: 10px; border-bottom: 1px solid #eee; vertical-align: middle; }
         tr:hover { background: #f8f9fa; }
+        .url-cell { max-width: 400px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .url-cell a { color: #007bff; text-decoration: none; display: block; overflow: hidden; text-overflow: ellipsis; }
+        .url-cell a:hover { text-decoration: underline; }
         td input { width: 100%; border: 1px solid #ddd; padding: 8px; border-radius: 4px; }
         td input[readonly] { background: #f8f9fa; }
         .btn-link { background: none; color: #007bff; padding: 5px 10px; text-decoration: none; display: inline-block; border: 1px solid #007bff; border-radius: 3px; font-size: 13px; }
@@ -216,29 +227,54 @@ if (isset($_GET['logout'])) {
         .modal-close:hover { color: #000; }
         .click-count { transition: all 0.3s ease; }
         .click-count.updated { background: #fff3cd; transform: scale(1.1); }
+        .last-accessed { transition: all 0.3s ease; }
+        .last-accessed.updated { background: #d4edda; }
     </style>
     <script>
-        // Auto-refresh click counts every 5 seconds
-        function updateClickCounts() {
-            fetch('?api=clicks')
+        // Auto-refresh stats every 5 seconds
+        function updateStats() {
+            fetch('?api=stats')
                 .then(res => res.json())
                 .then(data => {
-                    document.querySelectorAll('[data-slug]').forEach(el => {
-                        const slug = el.dataset.slug;
-                        const newCount = data[slug] || 0;
-                        const currentCount = parseInt(el.textContent);
-                        if (newCount !== currentCount) {
-                            el.textContent = newCount;
-                            el.classList.add('updated');
-                            setTimeout(() => el.classList.remove('updated'), 600);
+                    Object.keys(data).forEach(slug => {
+                        const stats = data[slug];
+                        
+                        // Update clicks
+                        const clickEl = document.querySelector(`[data-slug="${slug}"]`);
+                        if (clickEl) {
+                            const newCount = stats.clicks;
+                            const currentCount = parseInt(clickEl.textContent);
+                            if (newCount !== currentCount) {
+                                clickEl.textContent = newCount;
+                                clickEl.classList.add('updated');
+                                setTimeout(() => clickEl.classList.remove('updated'), 600);
+                            }
+                        }
+                        
+                        // Update last accessed
+                        const accessEl = document.querySelector(`[data-accessed="${slug}"]`);
+                        if (accessEl && stats.last_accessed) {
+                            const newTime = new Date(stats.last_accessed).toLocaleString('sv-SE', {
+                                year: 'numeric', month: '2-digit', day: '2-digit',
+                                hour: '2-digit', minute: '2-digit'
+                            }).replace(' ', ' ');
+                            if (accessEl.textContent !== newTime && accessEl.textContent !== 'Never') {
+                                accessEl.textContent = newTime;
+                                accessEl.classList.add('updated');
+                                setTimeout(() => accessEl.classList.remove('updated'), 600);
+                            } else if (accessEl.innerHTML.includes('Never')) {
+                                accessEl.textContent = newTime;
+                                accessEl.classList.add('updated');
+                                setTimeout(() => accessEl.classList.remove('updated'), 600);
+                            }
                         }
                     });
                 })
-                .catch(err => console.error('Failed to update clicks:', err));
+                .catch(err => console.error('Failed to update stats:', err));
         }
         
         // Update every 5 seconds
-        setInterval(updateClickCounts, 5000);
+        setInterval(updateStats, 5000);
     </script>
 </head>
 <body>
@@ -274,27 +310,23 @@ if (isset($_GET['logout'])) {
                         return '<a href="?sort=' . $col . '&dir=' . $new_dir . '" style="color: white; text-decoration: none;">' . $label . $arrow . '</a>';
                     }
                     ?>
-                    <th style="width: 180px;"><?=sortLink('slug', 'Shortcut', $sort_by, $sort_dir)?></th>
-                    <th><?=sortLink('target', 'URL', $sort_by, $sort_dir)?></th>
-                    <th style="width: 100px;"><?=sortLink('clicks', 'Clicks', $sort_by, $sort_dir)?></th>
-                    <th style="width: 150px;"><?=sortLink('created_at', 'Created', $sort_by, $sort_dir)?></th>
-                    <th style="width: 80px;">Visit</th>
-                    <th style="width: 70px;">Edit</th>
+                    <th style="width: 150px;"><?=sortLink('slug', 'Shortcut', $sort_by, $sort_dir)?></th>
+                    <th style="width: 35%;"><?=sortLink('target', 'URL', $sort_by, $sort_dir)?></th>
+                    <th style="width: 80px;"><?=sortLink('clicks', 'Clicks', $sort_by, $sort_dir)?></th>
+                    <th style="width: 130px;"><?=sortLink('created_at', 'Created', $sort_by, $sort_dir)?></th>
+                    <th style="width: 130px;"><?=sortLink('last_accessed', 'Accessed', $sort_by, $sort_dir)?></th>
                     <th style="width: 70px;">Delete</th>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach ($all as $row): ?>
                     <tr>
-                        <form method="post">
-                            <td><input name="edit_slug" value="<?=htmlspecialchars($row["slug"])?>" readonly></td>
-                            <td><input name="edit_target" value="<?=htmlspecialchars($row["target"])?>"></td>
-                            <td style="text-align: center;"><strong class="click-count" data-slug="<?=htmlspecialchars($row["slug"])?>"><?=$row["clicks"]?></strong></td>
-                            <td style="font-size: 12px; color: #666;"><?=date('Y-m-d H:i', strtotime($row["created_at"]))?></td>
-                            <td><a href="/to/<?=htmlspecialchars($row["slug"])?>" target="_blank" class="btn-link">Open</a></td>
-                            <td><button type="submit">Save</button></td>
-                            <td><a href="?delete=<?=urlencode($row["slug"])?>" onclick="return confirm('Delete this link?')" class="btn-link btn-delete">Del</a></td>
-                        </form>
+                        <td style="padding-left: 15px;"><a href="/to/<?=htmlspecialchars($row["slug"])?>" target="_blank" style="color: #007bff; text-decoration: none; font-weight: bold;" title="Open short link"><?=htmlspecialchars($row["slug"])?></a></td>
+                        <td class="url-cell"><a href="<?=htmlspecialchars($row["target"])?>" target="_blank" title="<?=htmlspecialchars($row["target"])?>"><?=htmlspecialchars($row["target"])?></a></td>
+                        <td style="text-align: center;"><strong class="click-count" data-slug="<?=htmlspecialchars($row["slug"])?>"><?=$row["clicks"]?></strong></td>
+                        <td style="font-size: 12px; color: #666;"><?=date('Y-m-d H:i', strtotime($row["created_at"]))?></td>
+                        <td style="font-size: 12px; color: #666;" class="last-accessed" data-accessed="<?=htmlspecialchars($row["slug"])?>"><?=$row["last_accessed"] ? date('Y-m-d H:i', strtotime($row["last_accessed"])) : '<span style="color: #ccc;">Never</span>'?></td>
+                        <td style="text-align: center;"><a href="?delete=<?=urlencode($row["slug"])?>" onclick="return confirm('Delete this link?')" class="btn-link btn-delete">Del</a></td>
                     </tr>
                 <?php endforeach; ?>
             </tbody>

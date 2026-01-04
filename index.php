@@ -55,6 +55,12 @@ $stmt->execute([
 ]);
 
 /*
+ * Update last accessed time
+ */
+$update = $db->prepare('UPDATE links SET last_accessed = ? WHERE slug = ?');
+$update->execute([$now, $slug]);
+
+/*
  * Temporary redirect
  */
 header('Location: ' . $target, true, 302);
